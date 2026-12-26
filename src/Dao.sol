@@ -54,10 +54,18 @@ contract Dao is Ownable {
         uint256 _votingPeriod,
         uint256 _quorumVotes
     ) Ownable(msg.sender) {
+        require(_governanceTokenAddr != address(0), "Invalid governance token address");
+        require(_treasury != address(0), "Invalid treasury address");
+        require(_votingPeriod > 0, "Voting period must be greater than zero");
+        require(_quorumVotes > 0, "Quorum must be greater than zero");
+
         governanceToken = DaoGovernanceToken(_governanceTokenAddr);
+        treasury = IDaoTreasury(_treasury);
         proposalThreshold = _proposalThreshold;
         votingPeriod = _votingPeriod;
         quorumVotes = _quorumVotes;
+
+        emit ConfigUpdated(_proposalThreshold, _votingPeriod, _quorumVotes);
     }
 
     function createProposal(
@@ -66,8 +74,9 @@ contract Dao is Ownable {
         uint256 amount,
         address token
     ) external returns(uint256 proposalId) {
+        // Use the previous timestamp: it is already final, so tokens borrowed in this transaction do not count
         require(
-            governanceToken.getVotingPower(msg.sender) >= proposalThreshold,
+            governanceToken.getPastVotes(msg.sender, block.timestamp - 1) >= proposalThreshold,
             "Insufficient voting power to create proposals"
         );
         require(bytes(description).length > 0, "Description cannot be empty");
@@ -101,7 +110,8 @@ contract Dao is Ownable {
         require(!proposal.cancelled, "Proposal was cancelled");
         require(!proposal.executed, "Proposal already executed");
 
-        uint256 votes = DaoGovernanceToken.getVotingPower(msg.sender);
+        // Same snapshot for every voter, so tokens moved after the proposal was created cannot vote twice
+        uint256 votes = governanceToken.getPastVotes(msg.sender, proposal.startTime - 1);
         require(votes > 0, "No voting power");
 
         proposal.hasVoted[msg.sender] = true;

@@ -1,21 +1,27 @@
 // SPDX-License-Identifier: MIT
 pragma solidity 0.8.34;
 
-import "lib/openzeppelin-contracts/contracts/token/ERC20/IERC20.sol";
+import "lib/openzeppelin-contracts/contracts/token/ERC20/utils/SafeERC20.sol";
 import "lib/openzeppelin-contracts/contracts/access/Ownable.sol";
 import "src/Dao.sol";
 
 
 contract DaoTreasury is Ownable {
 
+    using SafeERC20 for IERC20;
+
     Dao public dao;
 
-    mapping(uint256 => bool) public approvedProposals;
-    mapping(uint256 => bool) public executedProposals;
+    /**
+     * @dev Keyed by DAO address first, because every DAO numbers its proposals from zero.
+     */
+    mapping(address => mapping(uint256 => bool)) public approvedProposals;
+    mapping(address => mapping(uint256 => bool)) public executedProposals;
 
     event ProposalApproved(uint256 indexed proposalId);
     event FundsSpent(uint256 indexed proposalId, address indexed recipient, uint256 amount, address token);
     event TreasuryFunded(address indexed sender, uint256 amount);
+    event EmergencyWithdrawal(address indexed recipient, uint256 amount, address token);
     event DaoSet(address indexed dao);
 
     constructor(address _daoAddr) Ownable(msg.sender) {
@@ -37,9 +43,7 @@ contract DaoTreasury is Ownable {
         require(token != address(0), "Invalid token address");
         require(amount > 0, "Amount must be greater than zero");
 
-        IERC20 tokenContract = IERC20(token);
-        bool success = tokenContract.transferFrom(msg.sender, address(this), amount);
-        require(success, "Token transfer failed");
+        IERC20(token).safeTransferFrom(msg.sender, address(this), amount);
 
         emit TreasuryFunded(msg.sender, amount);
     }
@@ -54,23 +58,24 @@ contract DaoTreasury is Ownable {
         require(amount > 0, "Amount must be greater than zero");
 
         if (token == address(0)) {  // Withdraw ETH
-            require(address(this).balance > 0, "Insufficient ETH balance");
+            require(address(this).balance >= amount, "Insufficient ETH balance");
             (bool success,) = recipient.call{value: amount}("");
             require(success, "ETH withdrawal failed");
 
         } else {
             IERC20 tokenContract = IERC20(token);
-            require(tokenContract.balanceOf(address(this)) > 0, "Insufficient token balance");
-            bool success = tokenContract.transfer(recipient, amount);
-            require(success, "Token withdrawal failed");
+            require(tokenContract.balanceOf(address(this)) >= amount, "Insufficient token balance");
+            tokenContract.safeTransfer(recipient, amount);
         }
+
+        emit EmergencyWithdrawal(recipient, amount, token);
     }
 
     function approveProposal(uint256 proposalId) external {
         require(msg.sender == address(dao), "Only DAO can approve proposals");
-        require(!approvedProposals[proposalId], "Proposal already approved");
+        require(!approvedProposals[msg.sender][proposalId], "Proposal already approved");
 
-        approvedProposals[proposalId] = true;
+        approvedProposals[msg.sender][proposalId] = true;
         emit ProposalApproved(proposalId);
     }
 
@@ -81,12 +86,12 @@ contract DaoTreasury is Ownable {
         address token
     ) external {
         require(msg.sender == address(dao), "Only DAO can spend funds");
-        require(approvedProposals[proposalId], "Proposal is not approved");
-        require(!executedProposals[proposalId], "Proposal already executed");
+        require(approvedProposals[msg.sender][proposalId], "Proposal is not approved");
+        require(!executedProposals[msg.sender][proposalId], "Proposal already executed");
         require(recipient != address(0), "Invalid recipient");
         require(amount > 0, "Amount must be greater than zero");
 
-        executedProposals[proposalId] = true;
+        executedProposals[msg.sender][proposalId] = true;
 
         if (token == address(0)) {
             require(address(this).balance >= amount, "Insufficient ETH balance");
@@ -95,7 +100,7 @@ contract DaoTreasury is Ownable {
         } else {
             IERC20 tokenContract = IERC20(token);
             require(tokenContract.balanceOf(address(this)) >= amount, "Insufficient token balance");
-            require(tokenContract.transfer(recipient, amount));
+            tokenContract.safeTransfer(recipient, amount);
         }
 
         emit FundsSpent(proposalId, recipient, amount, token);
